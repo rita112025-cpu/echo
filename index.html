@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>回聲迷宮 Echo Maze</title>
+<style>
+:root{--bg:#05070d;--fg:#cfe8ff;--accent:#4fd1ff;--dim:#6b7a8f}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;overflow:hidden;overscroll-behavior:none;user-select:none;-webkit-user-select:none}
+button{font-family:inherit;touch-action:manipulation}
+#app{display:flex;flex-direction:column;height:100%;height:100dvh;padding:env(safe-area-inset-top) 12px env(safe-area-inset-bottom)}
+header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 2px 6px;font-size:15px}
+.nav{display:flex;align-items:center;gap:6px}
+.nav button{width:36px;height:36px;border-radius:10px;border:1px solid #1d2a3d;background:#0b1220;color:var(--fg);font-size:16px}
+.nav button:disabled{opacity:.3}
+#stage{position:relative;flex:1;min-height:0;touch-action:none}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#overlay{position:absolute;left:8px;right:8px;bottom:8px;background:rgba(5,7,13,.9);border:1px solid #1d2a3d;border-radius:16px;padding:16px;text-align:center;display:none}
+#overlay.show{display:block}
+#ovTitle{font-size:20px;margin:0 0 4px}
+#ovStars{font-size:28px;letter-spacing:4px;color:#ffd866;min-height:34px}
+.btns{display:flex;gap:10px;margin-top:10px}
+.btns button{flex:1;height:48px;border-radius:12px;border:1px solid #2b4560;background:#0f2236;color:var(--fg);font-size:16px}
+.btns button.primary{background:#1b5d7a;border-color:var(--accent)}
+footer{padding:8px 0 12px}
+#hint{margin:0 0 8px;text-align:center;font-size:13px;color:var(--dim);line-height:1.4}
+#pulseBtn{width:100%;height:56px;border-radius:16px;border:1px solid var(--accent);background:#0f3347;color:#e8f8ff;font-size:18px}
+#pulseBtn:disabled{opacity:.4}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="nav"><button id="prev" aria-label="上一關">◀</button><span id="lvl">第 1 關</span><button id="next" aria-label="下一關">▶</button></div>
+    <span id="pulses">脈衝 0/0</span>
+    <span id="seed">種子 0</span>
+  </header>
+  <div id="stage">
+    <canvas id="cv"></canvas>
+    <div id="overlay">
+      <h2 id="ovTitle"></h2>
+      <div id="ovStars"></div>
+      <div class="btns"><button id="btnRetry">重試</button><button id="btnNext" class="primary">下一關</button></div>
+    </div>
+  </div>
+  <footer>
+    <p id="hint">滑動螢幕移動一格；按「脈衝」照亮附近的牆。走到右下角出口過關。鍵盤：方向鍵／WASD 移動，空白鍵脈衝。</p>
+    <button id="pulseBtn">脈衝</button>
+  </footer>
+</div>
+<script>
+(function(){
+'use strict';
+
+// <CORE>
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+// 方向順序：0=上 1=右 2=下 3=左；bit 為該格該方向「有牆」的旗標
+const DIRS=[{dx:0,dy:-1,bit:1,opp:4},{dx:1,dy:0,bit:2,opp:8},{dx:0,dy:1,bit:4,opp:1},{dx:-1,dy:0,bit:8,opp:2}];
+function genMaze(n,seed){
+  const rnd=mulberry32(seed>>>0);
+  const cells=new Uint8Array(n*n).fill(15);
+  const vis=new Uint8Array(n*n);
+  const stack=[0];vis[0]=1;
+  while(stack.length){
+    const c=stack[stack.length-1],x=c%n,y=(c/n)|0;
+    const opts=[];
+    for(let i=0;i<4;i++){
+      const nx=x+DIRS[i].dx,ny=y+DIRS[i].dy;
+      if(nx>=0&&ny>=0&&nx<n&&ny<n&&!vis[ny*n+nx])opts.push(i);
+    }
+    if(!opts.length){stack.pop();continue;}
+    const i=opts[Math.floor(rnd()*opts.length)],d=DIRS[i],nc=(y+d.dy)*n+(x+d.dx);
+    cells[c]&=~d.bit;cells[nc]&=~d.opp;vis[nc]=1;stack.push(nc);
+  }
+  return {n:n,seed:seed,cells:cells};
+}
+function canMove(m,x,y,dir){
+  const d=DIRS[dir],nx=x+d.dx,ny=y+d.dy;
+  if(nx<0||ny<0||nx>=m.n||ny>=m.n)return false;
+  return (m.cells[y*m.n+x]&d.bit)===0;
+}
+function shortestPath(m){
+  const n=m.n,goal=n*n-1,dist=new Int32Array(n*n).fill(-1),q=[0];
+  dist[0]=0;
+  for(let h=0;h<q.length;h++){
+    const c=q[h];
+    if(c===goal)return dist[c];
+    const x=c%n,y=(c/n)|0;
+    for(let i=0;i<4;i++){
+      if(canMove(m,x,y,i)){
+        const nc=(y+DIRS[i].dy)*n+x+DIRS[i].dx;
+        if(dist[nc]<0){dist[nc]=dist[c]+1;q.push(nc);}
+      }
+    }
+  }
+  return -1;
+}
+function pulseBudget(L){return Math.ceil(L/2)+4;}
+function starsFor(rem,total){const r=rem/total;return r>=0.5?3:(r>=0.25?2:1);}
+function levelSize(l){return Math.min(14,6+Math.floor((l-1)/3));}
+function levelSeed(l){return l*7919+17;}
+// </CORE>
+
+const WAVE_MS=800,FADE_MS=2000,WAVE_R=3.5,STORE_KEY='echoMaze.v1';
+const $=function(id){return document.getElementById(id);};
+const cv=$('cv'),ctx=cv.getContext('2d'),stage=$('stage'),overlay=$('overlay');
+let S=null,seedOverride=null;
+let layout={cs:10,ox:0,oy:0,dpr:1,W:0,H:0};
+
+function loadProgress(){
+  try{
+    const o=JSON.parse(localStorage.getItem(STORE_KEY));
+    if(o&&typeof o.unlocked==='number'&&o.best&&typeof o.best==='object')return o;
+  }catch(e){}
+  return {unlocked:1,best:{}};
+}
+function saveProgress(){try{localStorage.setItem(STORE_KEY,JSON.stringify(progress));}catch(e){}}
+let progress=loadProgress();
+
+function starStr(s){return '★'.repeat(s)+'☆'.repeat(3-s);}
+
+function buildSegs(m){
+  const n=m.n,segs=[];
+  function add(x1,y1,x2,y2){segs.push({x1:x1,y1:y1,x2:x2,y2:y2,mx:(x1+x2)/2,my:(y1+y2)/2,litAt:-1e9});}
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const c=m.cells[y*n+x];
+    if(c&1)add(x,y,x+1,y);
+    if(c&8)add(x,y,x,y+1);
+    if(y===n-1&&(c&4))add(x,y+1,x+1,y+1);
+    if(x===n-1&&(c&2))add(x+1,y,x+1,y+1);
+  }
+  return segs;
+}
+
+function startLevel(level,seed){
+  if(S&&S.endTimer)clearTimeout(S.endTimer);
+  level=Math.max(1,level|0);
+  const n=levelSize(level);
+  const sd=(seed==null)?levelSeed(level):seed;
+  const maze=genMaze(n,sd);
+  const total=pulseBudget(shortestPath(maze));
+  S={level:level,seed:sd,maze:maze,n:n,px:0,py:0,total:total,pulses:total,segs:buildSegs(maze),waves:[],status:'play',shake:0,reveal:false,endTimer:null};
+  overlay.classList.remove('show');
+  resize();
+  updateHUD();
+}
+
+function updateHUD(){
+  const b=progress.best[S.level];
+  $('lvl').textContent='第 '+S.level+' 關'+(b?' '+starStr(b):'');
+  $('pulses').textContent='脈衝 '+S.pulses+'/'+S.total;
+  $('seed').textContent='種子 '+S.seed;
+  $('prev').disabled=S.level<=1;
+  $('next').disabled=S.level>=progress.unlocked;
+  $('pulseBtn').disabled=S.status!=='play'||S.pulses<=0;
+}
+
+function resize(){
+  const dpr=Math.min(window.devicePixelRatio||1,3);
+  const W=stage.clientWidth,H=stage.clientHeight;
+  cv.width=Math.max(1,Math.round(W*dpr));
+  cv.height=Math.max(1,Math.round(H*dpr));
+  const n=S?S.n:6;
+  const cs=Math.max(4,Math.floor(Math.min((W-12)/n,(H-12)/n)));
+  layout={cs:cs,ox:(W-cs*n)/2,oy:(H-cs*n)/2,dpr:dpr,W:W,H:H};
+}
+
+function showOverlay(title,stars,showNext){
+  $('ovTitle').textContent=title;
+  $('ovStars').textContent=stars;
+  $('btnNext').style.display=showNext?'':'none';
+  overlay.classList.add('show');
+}
+
+function win(){
+  S.status='win';
+  const s=starsFor(S.pulses,S.total);
+  if(!progress.best[S.level]||progress.best[S.level]<s)progress.best[S.level]=s;
+  if(progress.unlocked<S.level+1)progress.unlocked=S.level+1;
+  saveProgress();
+  updateHUD();
+  showOverlay('過關！',starStr(s),true);
+}
+function fail(){
+  S.status='fail';
+  S.reveal=true;
+  updateHUD();
+  showOverlay('脈衝用完了','',false);
+}
+function checkEmpty(){
+  if(S.pulses<=0&&S.status==='play'){
+    S.status='ending';
+    S.endTimer=setTimeout(fail,WAVE_MS+100);
+  }
+}
+
+function firePulse(){
+  if(!S||S.status!=='play'||S.pulses<=0)return;
+  S.pulses--;
+  S.waves.push({t0:performance.now(),x:S.px+0.5,y:S.py+0.5});
+  updateHUD();
+  checkEmpty();
+}
+function bump(){
+  S.shake=1;
+  const cx=S.px+0.5,cy=S.py+0.5,now=performance.now();
+  for(const g of S.segs)if(Math.hypot(g.mx-cx,g.my-cy)<0.75)g.litAt=now;
+  S.pulses--;
+  updateHUD();
+  checkEmpty();
+}
+function move(dir){
+  if(!S||S.status!=='play')return;
+  if(canMove(S.maze,S.px,S.py,dir)){
+    S.px+=DIRS[dir].dx;S.py+=DIRS[dir].dy;
+    if(S.px===S.n-1&&S.py===S.n-1)win();
+  }else bump();
+}
+
+function frame(now){
+  requestAnimationFrame(frame);
+  if(!S)return;
+  const L=layout,cs=L.cs,ox=L.ox,oy=L.oy;
+  ctx.setTransform(L.dpr,0,0,L.dpr,0,0);
+  ctx.fillStyle='#05070d';
+  ctx.fillRect(0,0,L.W,L.H);
+  if(S.shake>0){
+    ctx.translate((Math.random()-0.5)*6*S.shake,(Math.random()-0.5)*6*S.shake);
+    S.shake=Math.max(0,S.shake-0.06);
+  }
+  // 迷宮範圍的淡外框
+  ctx.strokeStyle='rgba(79,209,255,0.12)';
+  ctx.lineWidth=1;
+  ctx.strokeRect(ox,oy,cs*S.n,cs*S.n);
+  // 脈衝：擴散並點亮範圍內的牆
+  for(let i=S.waves.length-1;i>=0;i--){
+    const w=S.waves[i],p=(now-w.t0)/WAVE_MS;
+    if(p>=1){S.waves.splice(i,1);continue;}
+    const r=p*WAVE_R;
+    for(const g of S.segs){
+      if(g.litAt<w.t0&&Math.hypot(g.mx-w.x,g.my-w.y)<=r)g.litAt=now;
+    }
+    ctx.strokeStyle='rgba(79,209,255,'+(0.5*(1-p)).toFixed(3)+')';
+    ctx.lineWidth=2;
+    ctx.beginPath();
+    ctx.arc(ox+w.x*cs,oy+w.y*cs,r*cs,0,Math.PI*2);
+    ctx.stroke();
+  }
+  // 牆
+  ctx.lineCap='round';
+  for(const g of S.segs){
+    const a=S.reveal?0.55:Math.max(0,1-(now-g.litAt)/FADE_MS);
+    if(a<=0.01)continue;
+    ctx.beginPath();
+    ctx.moveTo(ox+g.x1*cs,oy+g.y1*cs);
+    ctx.lineTo(ox+g.x2*cs,oy+g.y2*cs);
+    ctx.strokeStyle='rgba(79,209,255,'+(a*0.25).toFixed(3)+')';
+    ctx.lineWidth=6;
+    ctx.stroke();
+    ctx.strokeStyle='rgba(190,240,255,'+a.toFixed(3)+')';
+    ctx.lineWidth=2;
+    ctx.stroke();
+  }
+  // 出口（失敗揭露或過關時才顯示方塊）
+  if(S.reveal||S.status==='win'){
+    ctx.fillStyle='rgba(120,255,160,0.35)';
+    ctx.fillRect(ox+(S.n-1)*cs+cs*0.15,oy+(S.n-1)*cs+cs*0.15,cs*0.7,cs*0.7);
+  }
+  const pcx=ox+(S.px+0.5)*cs,pcy=oy+(S.py+0.5)*cs;
+  // 出口方向微光
+  if(S.status==='play'||S.status==='ending'){
+    const vx=(S.n-0.5)-(S.px+0.5),vy=(S.n-0.5)-(S.py+0.5),len=Math.hypot(vx,vy);
+    if(len>0){
+      const hx=pcx+vx/len*cs*0.9,hy=pcy+vy/len*cs*0.9,al=0.25+0.2*Math.sin(now/400);
+      const gr=ctx.createRadialGradient(hx,hy,0,hx,hy,cs*0.25);
+      gr.addColorStop(0,'rgba(120,255,160,'+al.toFixed(3)+')');
+      gr.addColorStop(1,'rgba(120,255,160,0)');
+      ctx.fillStyle=gr;
+      ctx.beginPath();ctx.arc(hx,hy,cs*0.25,0,Math.PI*2);ctx.fill();
+    }
+  }
+  // 玩家
+  const pr=Math.max(3,cs*0.2);
+  const pg=ctx.createRadialGradient(pcx,pcy,0,pcx,pcy,pr*2.2);
+  pg.addColorStop(0,'rgba(255,255,255,0.95)');
+  pg.addColorStop(0.4,'rgba(79,209,255,0.6)');
+  pg.addColorStop(1,'rgba(79,209,255,0)');
+  ctx.fillStyle=pg;
+  ctx.beginPath();ctx.arc(pcx,pcy,pr*2.2,0,Math.PI*2);ctx.fill();
+}
+
+// 輸入：滑動
+let sx=0,sy=0,sid=null;
+stage.addEventListener('pointerdown',function(e){sx=e.clientX;sy=e.clientY;sid=e.pointerId;});
+stage.addEventListener('pointerup',function(e){
+  if(e.pointerId!==sid)return;
+  sid=null;
+  const dx=e.clientX-sx,dy=e.clientY-sy,ax=Math.abs(dx),ay=Math.abs(dy);
+  if(Math.max(ax,ay)<24)return;
+  if(ax>ay)move(dx>0?1:3);else move(dy>0?2:0);
+});
+stage.addEventListener('pointercancel',function(){sid=null;});
+stage.addEventListener('touchmove',function(e){e.preventDefault();},{passive:false});
+
+// 輸入：鍵盤
+const KEYMAP={ArrowUp:0,w:0,W:0,ArrowRight:1,d:1,D:1,ArrowDown:2,s:2,S:2,ArrowLeft:3,a:3,A:3};
+window.addEventListener('keydown',function(e){
+  if(e.key in KEYMAP){e.preventDefault();move(KEYMAP[e.key]);}
+  else if(e.key===' '||e.code==='Space'){e.preventDefault();firePulse();}
+  else if(e.key==='Enter'&&overlay.classList.contains('show')){
+    e.preventDefault();
+    const nb=$('btnNext');
+    (nb.style.display==='none'?$('btnRetry'):nb).click();
+  }
+});
+
+// 按鈕
+$('pulseBtn').addEventListener('click',function(){firePulse();this.blur();});
+$('btnRetry').addEventListener('click',function(){this.blur();startLevel(S.level,S.seed);});
+$('btnNext').addEventListener('click',function(){this.blur();seedOverride=null;startLevel(S.level+1);});
+$('prev').addEventListener('click',function(){this.blur();if(S.level>1){seedOverride=null;startLevel(S.level-1);}});
+$('next').addEventListener('click',function(){this.blur();if(S.level<progress.unlocked){seedOverride=null;startLevel(S.level+1);}});
+
+window.addEventListener('resize',resize);
+if(typeof ResizeObserver!=='undefined')new ResizeObserver(resize).observe(stage);
+
+// 啟動：?level=N&seed=M 可指定關卡與種子
+let startL=progress.unlocked,startSeed=null;
+try{
+  const q=new URLSearchParams(location.search);
+  const ql=parseInt(q.get('level'),10),qs=parseInt(q.get('seed'),10);
+  if(isFinite(ql)&&ql>=1)startL=ql;
+  if(isFinite(qs))startSeed=qs;
+}catch(e){}
+startLevel(startL,startSeed);
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
